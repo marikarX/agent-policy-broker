@@ -1,7 +1,9 @@
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
 use std::path::PathBuf;
 
-use crate::commands::{discover, get, index, inspect, migrate, registry, serve, validate};
+use crate::commands::{
+    activate, deactivate, discover, get, index, inspect, migrate, registry, serve, validate,
+};
 
 #[derive(Debug, Parser)]
 #[command(name = "agent-policy", version, about = "Agent Policy Broker CLI")]
@@ -22,6 +24,54 @@ pub(crate) enum OutputFormat {
 pub(crate) enum InstructionDiscoveryMode {
     Generic,
     Codex,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, ValueEnum)]
+pub(crate) enum AgentAdapter {
+    Codex,
+    Claude,
+    Copilot,
+    Cursor,
+    Gemini,
+    Generic,
+}
+
+impl AgentAdapter {
+    pub(crate) fn as_str(&self) -> &'static str {
+        match self {
+            AgentAdapter::Codex => "codex",
+            AgentAdapter::Claude => "claude",
+            AgentAdapter::Copilot => "copilot",
+            AgentAdapter::Cursor => "cursor",
+            AgentAdapter::Gemini => "gemini",
+            AgentAdapter::Generic => "generic",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, ValueEnum)]
+pub(crate) enum ActivationStrategy {
+    Native,
+    Shared,
+    ImportBridge,
+    Wrapper,
+    Global,
+    Local,
+    Ci,
+}
+
+impl ActivationStrategy {
+    pub(crate) fn as_str(&self) -> &'static str {
+        match self {
+            ActivationStrategy::Native => "native",
+            ActivationStrategy::Shared => "shared",
+            ActivationStrategy::ImportBridge => "import-bridge",
+            ActivationStrategy::Wrapper => "wrapper",
+            ActivationStrategy::Global => "global",
+            ActivationStrategy::Local => "local",
+            ActivationStrategy::Ci => "ci",
+        }
+    }
 }
 
 #[derive(Clone, Debug, Args)]
@@ -71,6 +121,10 @@ pub(crate) enum Commands {
     Inspect(InspectArgs),
     /// Propose policy drafts from existing instruction sources.
     Migrate(MigrateArgs),
+    /// Parse activation options for broker-managed instruction delivery.
+    Activate(ActivateArgs),
+    /// Parse deactivation options for broker-managed instruction delivery.
+    Deactivate(DeactivateArgs),
     /// Build or rebuild local metadata and full-text indexes.
     Index,
     /// Manage policy registries.
@@ -158,6 +212,76 @@ pub(crate) struct MigrateArgs {
     pub(crate) write: bool,
 }
 
+#[derive(Debug, Args)]
+#[command(group(
+    ArgGroup::new("activation_mode")
+        .args(["dry_run", "write"])
+        .required(true)
+        .multiple(false)
+))]
+pub(crate) struct ActivateArgs {
+    #[arg(value_enum)]
+    pub(crate) agent: AgentAdapter,
+    #[arg(long, help = "Print the activation plan without writing files")]
+    pub(crate) dry_run: bool,
+    #[arg(long, help = "Apply the activation plan")]
+    pub(crate) write: bool,
+    #[arg(long, value_name = "id", help = "Activation manifest or operation id")]
+    pub(crate) activation: Option<String>,
+    #[arg(long, value_enum, help = "Activation strategy")]
+    pub(crate) strategy: Option<ActivationStrategy>,
+    #[arg(long, help = "Activate global agent instructions")]
+    pub(crate) global: bool,
+    #[arg(long, help = "Use a local-only activation")]
+    pub(crate) local: bool,
+    #[arg(
+        long,
+        help = "Allow activation to continue past supported safety checks"
+    )]
+    pub(crate) force: bool,
+    #[arg(long, help = "Force tracking a repo bootstrap")]
+    pub(crate) force_track_bootstrap: bool,
+    #[arg(long, help = "Archive existing instruction files before replacement")]
+    pub(crate) archive_existing: bool,
+    #[arg(long, help = "Run a lookup smoke test after activation")]
+    pub(crate) smoke_test: bool,
+}
+
+#[derive(Debug, Args)]
+#[command(group(
+    ArgGroup::new("deactivation_mode")
+        .args(["dry_run", "restore"])
+        .required(true)
+        .multiple(false)
+))]
+pub(crate) struct DeactivateArgs {
+    #[arg(value_enum)]
+    pub(crate) agent: AgentAdapter,
+    #[arg(long, help = "Print the deactivation plan without writing files")]
+    pub(crate) dry_run: bool,
+    #[arg(long, help = "Restore archived files from an activation manifest")]
+    pub(crate) restore: bool,
+    #[arg(long, value_name = "id", help = "Activation manifest or operation id")]
+    pub(crate) activation: Option<String>,
+    #[arg(long, value_enum, help = "Activation strategy")]
+    pub(crate) strategy: Option<ActivationStrategy>,
+    #[arg(long, help = "Deactivate global agent instructions")]
+    pub(crate) global: bool,
+    #[arg(long, help = "Use a local-only deactivation")]
+    pub(crate) local: bool,
+    #[arg(
+        long,
+        help = "Allow deactivation to continue past supported safety checks"
+    )]
+    pub(crate) force: bool,
+    #[arg(long, help = "Remove generated broker policy files")]
+    pub(crate) remove_generated_policies: bool,
+    #[arg(long, help = "Remove generated broker indexes")]
+    pub(crate) remove_index: bool,
+    #[arg(long, help = "Run a lookup smoke test after deactivation")]
+    pub(crate) smoke_test: bool,
+}
+
 #[derive(Clone, Debug, Args)]
 pub(crate) struct ServeArgs {
     #[arg(
@@ -189,6 +313,8 @@ pub(crate) fn run(cli: Cli) -> anyhow::Result<()> {
         Commands::Validate => validate::run(&cli.global),
         Commands::Inspect(args) => inspect::run(&cli.global, args),
         Commands::Migrate(args) => migrate::run(&cli.global, args),
+        Commands::Activate(args) => activate::run(&cli.global, args),
+        Commands::Deactivate(args) => deactivate::run(&cli.global, args),
         Commands::Index => index::run(&cli.global),
         Commands::Serve(args) => serve::run(&cli.global, args),
         Commands::Registry(registry) => match registry.command {
@@ -231,9 +357,10 @@ mod tests {
         migration_dry_run_report, render_inspection_json, render_inspection_markdown,
         render_migration_dry_run_json, render_migration_dry_run_markdown,
         render_registry_sync_json, render_registry_sync_markdown, render_validation_markdown, run,
-        scope_matches_task_files, search_fulltext_candidates, sync_registry, validate_repo, Cli,
-        Commands, GlobalArgs, IndexManifest, InspectionCandidate, InstructionDiscoveryMode,
-        MigrationClass, OutputFormat, RegistryCommands, RegistrySyncStatus, ValidationStatus,
+        scope_matches_task_files, search_fulltext_candidates, sync_registry, validate_repo,
+        ActivationStrategy, AgentAdapter, Cli, Commands, GlobalArgs, IndexManifest,
+        InspectionCandidate, InstructionDiscoveryMode, MigrationClass, OutputFormat,
+        RegistryCommands, RegistrySyncStatus, ValidationStatus,
     };
     use agent_policy_config::{AgentPolicyConfig, RegistryConfig, RegistrySyncConfig, SyncMode};
     use agent_policy_core::{
@@ -417,6 +544,186 @@ instructions:
             }
             _ => panic!("expected migrate command"),
         }
+    }
+
+    #[test]
+    fn parse_activate_generic_repo_dry_run() {
+        let cli = Cli::try_parse_from([
+            "agent-policy",
+            "activate",
+            "generic",
+            "--repo",
+            ".",
+            "--dry-run",
+        ])
+        .expect("parse activate generic dry-run");
+
+        assert_eq!(cli.global.repo, Some(PathBuf::from(".")));
+        match cli.command {
+            Commands::Activate(args) => {
+                assert_eq!(args.agent, AgentAdapter::Generic);
+                assert!(args.dry_run);
+                assert!(!args.write);
+            }
+            _ => panic!("expected activate command"),
+        }
+    }
+
+    #[test]
+    fn parse_activate_claude_import_bridge_repo_dry_run() {
+        let cli = Cli::try_parse_from([
+            "agent-policy",
+            "activate",
+            "claude",
+            "--repo",
+            ".",
+            "--strategy",
+            "import-bridge",
+            "--dry-run",
+        ])
+        .expect("parse activate claude import bridge");
+
+        match cli.command {
+            Commands::Activate(args) => {
+                assert_eq!(args.agent, AgentAdapter::Claude);
+                assert_eq!(args.strategy, Some(ActivationStrategy::ImportBridge));
+                assert!(args.dry_run);
+            }
+            _ => panic!("expected activate command"),
+        }
+    }
+
+    #[test]
+    fn parse_activate_codex_global_dry_run() {
+        let cli =
+            Cli::try_parse_from(["agent-policy", "activate", "codex", "--global", "--dry-run"])
+                .expect("parse activate codex global dry-run");
+
+        match cli.command {
+            Commands::Activate(args) => {
+                assert_eq!(args.agent, AgentAdapter::Codex);
+                assert!(args.global);
+                assert!(args.dry_run);
+            }
+            _ => panic!("expected activate command"),
+        }
+    }
+
+    #[test]
+    fn parse_deactivate_generic_repo_dry_run() {
+        let cli = Cli::try_parse_from([
+            "agent-policy",
+            "deactivate",
+            "generic",
+            "--repo",
+            ".",
+            "--dry-run",
+        ])
+        .expect("parse deactivate generic dry-run");
+
+        assert_eq!(cli.global.repo, Some(PathBuf::from(".")));
+        match cli.command {
+            Commands::Deactivate(args) => {
+                assert_eq!(args.agent, AgentAdapter::Generic);
+                assert!(args.dry_run);
+                assert!(!args.restore);
+            }
+            _ => panic!("expected deactivate command"),
+        }
+    }
+
+    #[test]
+    fn parse_deactivate_generic_repo_restore() {
+        let cli = Cli::try_parse_from([
+            "agent-policy",
+            "deactivate",
+            "generic",
+            "--repo",
+            ".",
+            "--restore",
+        ])
+        .expect("parse deactivate generic restore");
+
+        match cli.command {
+            Commands::Deactivate(args) => {
+                assert_eq!(args.agent, AgentAdapter::Generic);
+                assert!(args.restore);
+                assert!(!args.dry_run);
+            }
+            _ => panic!("expected deactivate command"),
+        }
+    }
+
+    #[test]
+    fn invalid_activate_without_dry_run_or_write_fails() {
+        let err = Cli::try_parse_from(["agent-policy", "activate", "generic", "--repo", "."])
+            .expect_err("expected activate without mode to fail");
+        assert_eq!(err.kind(), ErrorKind::MissingRequiredArgument);
+    }
+
+    #[test]
+    fn invalid_deactivate_without_dry_run_or_restore_fails() {
+        let err = Cli::try_parse_from(["agent-policy", "deactivate", "generic", "--repo", "."])
+            .expect_err("expected deactivate without mode to fail");
+        assert_eq!(err.kind(), ErrorKind::MissingRequiredArgument);
+    }
+
+    #[test]
+    fn invalid_activate_with_both_dry_run_and_write_fails() {
+        let err = Cli::try_parse_from([
+            "agent-policy",
+            "activate",
+            "generic",
+            "--repo",
+            ".",
+            "--dry-run",
+            "--write",
+        ])
+        .expect_err("expected activate with both modes to fail");
+        assert_eq!(err.kind(), ErrorKind::ArgumentConflict);
+    }
+
+    #[test]
+    fn invalid_deactivate_with_both_dry_run_and_restore_fails() {
+        let err = Cli::try_parse_from([
+            "agent-policy",
+            "deactivate",
+            "generic",
+            "--repo",
+            ".",
+            "--dry-run",
+            "--restore",
+        ])
+        .expect_err("expected deactivate with both modes to fail");
+        assert_eq!(err.kind(), ErrorKind::ArgumentConflict);
+    }
+
+    #[test]
+    fn activate_rejects_restore_flag() {
+        let err = Cli::try_parse_from([
+            "agent-policy",
+            "activate",
+            "generic",
+            "--repo",
+            ".",
+            "--restore",
+        ])
+        .expect_err("expected activate restore to fail");
+        assert_eq!(err.kind(), ErrorKind::UnknownArgument);
+    }
+
+    #[test]
+    fn deactivate_rejects_write_flag() {
+        let err = Cli::try_parse_from([
+            "agent-policy",
+            "deactivate",
+            "generic",
+            "--repo",
+            ".",
+            "--write",
+        ])
+        .expect_err("expected deactivate write to fail");
+        assert_eq!(err.kind(), ErrorKind::UnknownArgument);
     }
 
     #[test]
