@@ -179,8 +179,9 @@ Generated policies should default to `status: draft`.
 
 ## `agent-policy activity`
 
-Inspect local broker activity metadata. This command is an initial skeleton for future audit
-workflows and is intentionally privacy-conscious by default.
+Inspect local broker activity metadata. `agent-policy get` records one local metadata-only event for
+successful and failed lookups so users can inspect broker request/response activity without storing
+raw payloads.
 
 ```bash
 agent-policy activity list
@@ -194,7 +195,11 @@ Implemented behavior:
 - reads a local private activity store outside the repository;
 - returns an empty JSON array when no activity store exists;
 - stores and exports metadata only;
+- records successful and failed `get` lookups by default;
 - does not capture full agent request or response payloads;
+- does not store raw policy instruction text, full raw task text, full file lists, full risk flag
+  lists, secrets, or environment variables;
+- treats activity storage failures as non-fatal warnings for the original command;
 - treats full payload capture as disabled and not implemented until a future explicit opt-in
   config or flag exists.
 
@@ -206,6 +211,15 @@ timestamp_unix
 command
 repo
 cwd
+task_type optional
+task_summary optional, short and redacted
+file_count
+risk_flag_count
+bundle_id optional
+policy_version optional
+instruction_count
+required_check_count
+blocked_action_count
 agent_adapter optional
 mode optional
 request_summary

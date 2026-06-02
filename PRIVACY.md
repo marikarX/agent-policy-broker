@@ -96,6 +96,21 @@ If telemetry is introduced later, it should be:
 
 Logs should avoid printing secrets or source code. Debug logs should be opt-in and should make it clear when potentially sensitive metadata may be shown.
 
+## Local activity records
+
+`agent-policy get` records one local metadata-only activity event for successful and failed lookups.
+The event is written under the user cache directory, not inside the repository, and is intended for
+local inspection with `agent-policy activity list` and `agent-policy activity show`.
+
+Activity records include operational metadata such as command name, repository path, optional task
+type, a short redacted task summary, file count, risk flag count, status, warning count, and bundle
+identifier/version plus instruction/check/action counts for successful lookups.
+
+Activity records do not include raw policy instruction text, raw required check text, raw blocked
+action text, full file lists, full risk flag lists, environment variables, full prompts, source
+code, or full request/response payloads. Activity storage failures should not cause the original
+`get` command to fail.
+
 ## Examples and tests
 
 Examples, tests, fixtures, documentation, and issue templates should use synthetic data only.

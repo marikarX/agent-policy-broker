@@ -20,6 +20,19 @@ pub(crate) struct ActivityEvent {
     pub(crate) repo: String,
     pub(crate) cwd: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) task_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) task_summary: Option<String>,
+    pub(crate) file_count: u32,
+    pub(crate) risk_flag_count: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) bundle_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) policy_version: Option<String>,
+    pub(crate) instruction_count: u32,
+    pub(crate) required_check_count: u32,
+    pub(crate) blocked_action_count: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) agent_adapter: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) mode: Option<String>,
@@ -41,7 +54,6 @@ pub(crate) enum ActivityStatus {
 
 pub(crate) trait ActivityStore {
     fn list_events(&self) -> anyhow::Result<Vec<ActivityEvent>>;
-    #[allow(dead_code)]
     fn append_event(&self, event: &ActivityEvent) -> anyhow::Result<()>;
 
     fn show_event(&self, event_id: &str) -> anyhow::Result<Option<ActivityEvent>> {
@@ -194,6 +206,21 @@ pub(crate) fn render_activity_events_json(events: &[ActivityEvent]) -> String {
 
 pub(crate) fn render_activity_event_json(event: &ActivityEvent) -> String {
     serde_json::to_string(event).expect("activity event serializes")
+}
+
+pub(crate) fn current_timestamp_unix() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("system time is after Unix epoch")
+        .as_secs()
+}
+
+pub(crate) fn new_event_id(command: &str) -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("system time is after Unix epoch")
+        .as_nanos();
+    format!("evt_{command}_{nanos}_{}", std::process::id())
 }
 
 fn render_activity_events_markdown(events: &[ActivityEvent]) -> String {

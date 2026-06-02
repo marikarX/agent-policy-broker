@@ -16,6 +16,10 @@ use agent_policy_discover::{
 };
 
 use crate::cli::{GetArgs, GlobalArgs, InstructionDiscoveryMode, OutputFormat};
+use crate::commands::activity::{
+    current_timestamp_unix, new_event_id, ActivityEvent, ActivityStatus, ActivityStore,
+    LocalActivityStore,
+};
 use crate::commands::discover::codex_options;
 use crate::indexing::{
     agent_policy_cache_dir, get_indexed_policy_ids, index_registry_source, index_repo_source,
@@ -30,18 +34,179 @@ pub(crate) struct GetPolicyLoad {
 }
 
 pub(crate) fn run(global: &GlobalArgs, args: GetArgs) -> anyhow::Result<()> {
-    let bundle = build_instruction_bundle_for_get(global, &args)?;
+    match LocalActivityStore::from_default_cache() {
+        Ok(store) => run_with_activity_store(global, args, &store),
+        Err(error) => {
+            if !global.quiet {
+                eprintln!("warning: failed to initialize activity store: {error:#}");
+            }
+            run_without_activity_store(global, args)
+        }
+    }
+}
 
+pub(crate) fn run_with_activity_store(
+    global: &GlobalArgs,
+    args: GetArgs,
+    store: &impl ActivityStore,
+) -> anyhow::Result<()> {
+    let bundle_result = build_instruction_bundle_for_get(global, &args);
+    match &bundle_result {
+        Ok(bundle) => record_get_activity(global, &args, Some(bundle), None, store),
+        Err(error) => record_get_activity(global, &args, None, Some(error), store),
+    }
+
+    render_get_bundle(global, &bundle_result?)
+}
+
+fn run_without_activity_store(global: &GlobalArgs, args: GetArgs) -> anyhow::Result<()> {
+    let bundle = build_instruction_bundle_for_get(global, &args)?;
+    render_get_bundle(global, &bundle)
+}
+
+fn render_get_bundle(global: &GlobalArgs, bundle: &InstructionBundle) -> anyhow::Result<()> {
     match global.format.clone().unwrap_or(OutputFormat::Json) {
         OutputFormat::Json => {
-            println!("{}", render_bundle_json(&bundle)?);
+            println!("{}", render_bundle_json(bundle)?);
         }
         OutputFormat::Markdown => {
-            print!("{}", render_bundle_markdown(&bundle));
+            print!("{}", render_bundle_markdown(bundle));
         }
     }
 
     Ok(())
+}
+
+fn record_get_activity(
+    global: &GlobalArgs,
+    args: &GetArgs,
+    bundle: Option<&InstructionBundle>,
+    error: Option<&anyhow::Error>,
+    store: &impl ActivityStore,
+) {
+    let event = get_activity_event(global, args, bundle, error);
+    if let Err(activity_error) = store.append_event(&event) {
+        if !global.quiet {
+            eprintln!("warning: failed to record get activity: {activity_error:#}");
+        }
+    }
+}
+
+pub(crate) fn get_activity_event(
+    global: &GlobalArgs,
+    args: &GetArgs,
+    bundle: Option<&InstructionBundle>,
+    error: Option<&anyhow::Error>,
+) -> ActivityEvent {
+    let repo = global
+        .repo
+        .as_deref()
+        .unwrap_or_else(|| std::path::Path::new("."));
+    let repo_display = repo.display().to_string();
+    let cwd = std::env::current_dir()
+        .map(|path| path.display().to_string())
+        .unwrap_or_else(|_| ".".to_string());
+    let status = if error.is_some() {
+        ActivityStatus::Error
+    } else {
+        ActivityStatus::Ok
+    };
+    let warnings = bundle.map_or(0, |bundle| count_to_u32(bundle.warnings.len()));
+    let response_summary = match bundle {
+        Some(bundle) => format!(
+            "metadata-only response: instructions={} required_checks={} blocked_actions={} warnings={}",
+            bundle.instructions.len(),
+            bundle.required_checks.len(),
+            bundle.blocked_actions.len(),
+            bundle.warnings.len()
+        ),
+        None => "metadata-only response: error".to_string(),
+    };
+
+    ActivityEvent {
+        event_id: new_event_id("get"),
+        timestamp_unix: current_timestamp_unix(),
+        command: "get".to_string(),
+        repo: repo_display,
+        cwd,
+        task_type: args.task_type.clone(),
+        task_summary: args.task.as_deref().map(redact_task_summary),
+        file_count: count_to_u32(args.files.len()),
+        risk_flag_count: count_to_u32(args.risk.len()),
+        bundle_id: bundle.map(|bundle| bundle.bundle_id.clone()),
+        policy_version: bundle.map(|bundle| bundle.policy_version.clone()),
+        instruction_count: bundle.map_or(0, |bundle| count_to_u32(bundle.instructions.len())),
+        required_check_count: bundle.map_or(0, |bundle| count_to_u32(bundle.required_checks.len())),
+        blocked_action_count: bundle.map_or(0, |bundle| count_to_u32(bundle.blocked_actions.len())),
+        agent_adapter: None,
+        mode: Some("metadata-only".to_string()),
+        request_summary: format!(
+            "metadata-only request: task_type={} task_summary={} file_count={} risk_flag_count={}",
+            args.task_type.as_deref().unwrap_or("none"),
+            args.task
+                .as_deref()
+                .map(redact_task_summary)
+                .unwrap_or_else(|| "none".to_string()),
+            args.files.len(),
+            args.risk.len()
+        ),
+        response_summary,
+        status,
+        warnings,
+        redaction_status: "metadata-only redacted".to_string(),
+        payload_ref: None,
+    }
+}
+
+fn count_to_u32(count: usize) -> u32 {
+    u32::try_from(count).unwrap_or(u32::MAX)
+}
+
+pub(crate) fn redact_task_summary(summary: &str) -> String {
+    const MAX_CHARS: usize = 96;
+
+    let redacted = summary
+        .split_whitespace()
+        .map(redact_summary_token)
+        .collect::<Vec<_>>()
+        .join(" ");
+    truncate_summary(&redacted, MAX_CHARS)
+}
+
+fn redact_summary_token(token: &str) -> String {
+    let normalized = token
+        .trim_matches(|character: char| !character.is_ascii_alphanumeric() && character != '_');
+    let lower = normalized.to_ascii_lowercase();
+    let sensitive_name = ["secret", "token", "password", "passwd", "apikey", "api_key"]
+        .iter()
+        .any(|needle| lower.contains(needle));
+    let looks_like_assignment = token.contains('=')
+        && ["key", "secret", "token", "password", "passwd"]
+            .iter()
+            .any(|needle| lower.contains(needle));
+    let looks_like_secret_value = normalized.len() >= 24
+        && normalized
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '_' | '-'));
+
+    if sensitive_name || looks_like_assignment || looks_like_secret_value {
+        "[redacted]".to_string()
+    } else {
+        token.to_string()
+    }
+}
+
+fn truncate_summary(summary: &str, max_chars: usize) -> String {
+    if summary.chars().count() <= max_chars {
+        return summary.to_string();
+    }
+
+    let mut out = summary
+        .chars()
+        .take(max_chars.saturating_sub(3))
+        .collect::<String>();
+    out.push_str("...");
+    out
 }
 
 pub(crate) fn build_instruction_bundle_for_get(
@@ -572,12 +737,15 @@ fn push_unique(items: &mut Vec<String>, item: String) {
 #[cfg(test)]
 mod tests {
     use super::{
-        build_task_intent, bundle_build_options, effective_output_budget,
-        markdown_candidate_policies, trusted_markdown_sources,
+        build_task_intent, bundle_build_options, effective_output_budget, get_activity_event,
+        markdown_candidate_policies, redact_task_summary, run_with_activity_store,
+        trusted_markdown_sources,
     };
     use crate::cli::{GetArgs, GlobalArgs, InstructionDiscoveryMode};
+    use crate::commands::activity::{render_activity_event_json, ActivityEvent, ActivityStore};
     use agent_policy_config::{AgentPolicyConfig, OutputBudgetConfig};
     use agent_policy_discover::discover;
+    use std::cell::RefCell;
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -743,12 +911,212 @@ mod tests {
         fs::remove_dir_all(repo).expect("remove temp repo");
     }
 
+    #[test]
+    fn successful_get_records_metadata_activity_event() {
+        let repo = fixture_repo("simple-repo");
+        let store = CapturingActivityStore::default();
+        let args = GetArgs {
+            task: Some("fix refund retry handling".into()),
+            task_type: Some("fix_bug".into()),
+            files: vec![
+                "src/payments/refunds.ts".into(),
+                "tests/payments/refunds.test.ts".into(),
+            ],
+            risk: vec!["payments".into()],
+            max_instructions: None,
+            max_tokens: None,
+            instruction_mode: InstructionDiscoveryMode::Generic,
+        };
+        let global = GlobalArgs {
+            repo: Some(repo),
+            config: None,
+            format: Some(crate::cli::OutputFormat::Json),
+            verbose: false,
+            quiet: false,
+            no_network: false,
+        };
+
+        run_with_activity_store(&global, args, &store).expect("get succeeds");
+        let events = store.events.borrow();
+        let event = events.first().expect("recorded activity event");
+
+        assert_eq!(events.len(), 1);
+        assert_eq!(event.command, "get");
+        assert_eq!(event.status, crate::commands::activity::ActivityStatus::Ok);
+        assert_eq!(event.task_type.as_deref(), Some("fix_bug"));
+        assert_eq!(
+            event.task_summary.as_deref(),
+            Some("fix refund retry handling")
+        );
+        assert_eq!(event.file_count, 2);
+        assert_eq!(event.risk_flag_count, 1);
+        assert!(event.bundle_id.is_some());
+        assert!(event.policy_version.is_some());
+        assert!(event.instruction_count > 0);
+        assert_eq!(event.payload_ref, None);
+    }
+
+    #[test]
+    fn failing_get_records_error_activity_event() {
+        let repo = temp_repo("missing-config");
+        fs::create_dir_all(&repo).expect("create temp repo");
+        let store = CapturingActivityStore::default();
+        let args = GetArgs {
+            task: Some("fix payment token TOKEN=abc123".into()),
+            task_type: Some("fix_bug".into()),
+            files: vec!["src/payments/refunds.ts".into()],
+            risk: vec!["secrets".into(), "payments".into()],
+            max_instructions: None,
+            max_tokens: None,
+            instruction_mode: InstructionDiscoveryMode::Generic,
+        };
+        let global = GlobalArgs {
+            repo: Some(repo.clone()),
+            config: Some(repo.join("missing.agent-policy.yaml")),
+            format: None,
+            verbose: false,
+            quiet: true,
+            no_network: false,
+        };
+
+        let error =
+            run_with_activity_store(&global, args, &store).expect_err("missing config should fail");
+        assert!(format!("{error:#}").contains("missing.agent-policy.yaml"));
+
+        let events = store.events.borrow();
+        let event = events.first().expect("recorded activity event");
+        assert_eq!(
+            event.status,
+            crate::commands::activity::ActivityStatus::Error
+        );
+        assert_eq!(event.command, "get");
+        assert_eq!(event.bundle_id, None);
+        assert_eq!(event.policy_version, None);
+        assert_eq!(event.instruction_count, 0);
+        assert_eq!(event.file_count, 1);
+        assert_eq!(event.risk_flag_count, 2);
+        assert!(!render_activity_event_json(event).contains("TOKEN=abc123"));
+
+        fs::remove_dir_all(repo).expect("remove temp repo");
+    }
+
+    #[test]
+    fn get_activity_store_failure_does_not_fail_get() {
+        let repo = fixture_repo("simple-repo");
+        let args = GetArgs {
+            task: Some("fix refund retry handling".into()),
+            task_type: None,
+            files: Vec::new(),
+            risk: Vec::new(),
+            max_instructions: None,
+            max_tokens: None,
+            instruction_mode: InstructionDiscoveryMode::Generic,
+        };
+        let global = GlobalArgs {
+            repo: Some(repo),
+            config: None,
+            format: Some(crate::cli::OutputFormat::Json),
+            verbose: false,
+            quiet: true,
+            no_network: false,
+        };
+
+        run_with_activity_store(&global, args, &FailingActivityStore)
+            .expect("activity failure should not fail get");
+    }
+
+    #[test]
+    fn activity_event_does_not_log_raw_instructions_or_full_file_list() {
+        let repo = fixture_repo("simple-repo");
+        let args = GetArgs {
+            task: Some("fix refund retry handling".into()),
+            task_type: Some("fix_bug".into()),
+            files: vec!["src/payments/refunds.ts".into()],
+            risk: vec!["payments".into()],
+            max_instructions: None,
+            max_tokens: None,
+            instruction_mode: InstructionDiscoveryMode::Generic,
+        };
+        let global = GlobalArgs {
+            repo: Some(repo),
+            config: None,
+            format: None,
+            verbose: false,
+            quiet: false,
+            no_network: false,
+        };
+        let bundle = super::build_instruction_bundle_for_get(&global, &args).expect("build bundle");
+        let raw_instruction = bundle
+            .instructions
+            .first()
+            .expect("fixture has instructions")
+            .text
+            .clone();
+
+        let event = get_activity_event(&global, &args, Some(&bundle), None);
+        let event_json = render_activity_event_json(&event);
+
+        assert!(!event_json.contains(&raw_instruction));
+        assert!(!event_json.contains("src/payments/refunds.ts"));
+        assert_eq!(event.file_count, 1);
+    }
+
+    #[test]
+    fn task_summary_is_redacted_and_truncated_for_activity() {
+        let summary = "rotate API_KEY=abcdef and password=opensesame with \
+            abcdefghijklmnopqrstuvwxyz0123456789 while updating a very long migration task that \
+            should not be fully persisted in local activity";
+
+        let redacted = redact_task_summary(summary);
+
+        assert!(redacted.len() <= 96);
+        assert!(redacted.ends_with("..."));
+        assert!(!redacted.contains("API_KEY=abcdef"));
+        assert!(!redacted.contains("password=opensesame"));
+        assert!(!redacted.contains("abcdefghijklmnopqrstuvwxyz0123456789"));
+        assert!(redacted.contains("[redacted]"));
+    }
+
     fn temp_repo(name: &str) -> PathBuf {
         let unique = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("time after epoch")
             .as_nanos();
         std::env::temp_dir().join(format!("agent-policy-{name}-{unique}"))
+    }
+
+    fn fixture_repo(name: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures")
+            .join(name)
+    }
+
+    #[derive(Default)]
+    struct CapturingActivityStore {
+        events: RefCell<Vec<ActivityEvent>>,
+    }
+
+    impl ActivityStore for CapturingActivityStore {
+        fn list_events(&self) -> anyhow::Result<Vec<ActivityEvent>> {
+            Ok(self.events.borrow().clone())
+        }
+
+        fn append_event(&self, event: &ActivityEvent) -> anyhow::Result<()> {
+            self.events.borrow_mut().push(event.clone());
+            Ok(())
+        }
+    }
+
+    struct FailingActivityStore;
+
+    impl ActivityStore for FailingActivityStore {
+        fn list_events(&self) -> anyhow::Result<Vec<ActivityEvent>> {
+            Ok(Vec::new())
+        }
+
+        fn append_event(&self, _event: &ActivityEvent) -> anyhow::Result<()> {
+            anyhow::bail!("activity store unavailable")
+        }
     }
 
     #[test]
