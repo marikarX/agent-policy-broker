@@ -2,7 +2,8 @@ use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
 use std::path::PathBuf;
 
 use crate::commands::{
-    activate, deactivate, discover, get, index, inspect, migrate, registry, serve, validate,
+    activate, activity, deactivate, discover, get, index, inspect, migrate, registry, serve,
+    validate,
 };
 
 #[derive(Debug, Parser)]
@@ -111,6 +112,8 @@ pub(crate) struct GlobalArgs {
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum Commands {
+    /// Inspect local broker activity metadata without exposing full payloads.
+    Activity(ActivityArgs),
     /// Compile a task-specific instruction bundle.
     Get(GetArgs),
     /// Discover existing instruction sources in a repository.
@@ -131,6 +134,30 @@ pub(crate) enum Commands {
     Registry(RegistryArgs),
     /// Run a local service for repeated lookups and integrations.
     Serve(ServeArgs),
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct ActivityArgs {
+    #[command(subcommand)]
+    pub(crate) command: ActivityCommands,
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum ActivityCommands {
+    /// List local metadata-only activity events; full request/response payloads are not captured.
+    List,
+    /// Show one local metadata-only activity event by id.
+    Show(ActivityShowArgs),
+    /// Print a bounded local activity snapshot; this placeholder does not follow forever.
+    Tail,
+    /// Export local metadata-only activity events as a deterministic JSON array.
+    Export,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct ActivityShowArgs {
+    #[arg(value_name = "event-id", help = "Activity event id to inspect")]
+    pub(crate) event_id: String,
 }
 
 #[derive(Debug, Args)]
@@ -308,6 +335,7 @@ pub(crate) enum RegistryCommands {
 
 pub(crate) fn run(cli: Cli) -> anyhow::Result<()> {
     match cli.command {
+        Commands::Activity(args) => activity::run(&cli.global, args),
         Commands::Discover(args) => discover::run(&cli.global, args),
         Commands::Get(args) => get::run(&cli.global, args),
         Commands::Validate => validate::run(&cli.global),
@@ -323,6 +351,10 @@ pub(crate) fn run(cli: Cli) -> anyhow::Result<()> {
     }
 }
 
+#[cfg(test)]
+pub(crate) use crate::commands::activity::{
+    render_activity_events_json, ActivityEvent, ActivityStatus, ActivityStore, LocalActivityStore,
+};
 #[cfg(test)]
 pub(crate) use crate::commands::get::{
     bm25_candidate_policy_ids_with_cache_dir, load_get_policies_with_cache_dir,
@@ -354,13 +386,15 @@ mod tests {
         bm25_candidate_policy_ids_with_cache_dir, build_metadata_index_with_cache_dir,
         detect_inspection_conflicts, detect_inspection_duplicates, index_repo_source, inspect_repo,
         load_get_policies_with_cache_dir, load_registry_policies, markdown_candidate_policies,
-        migration_dry_run_report, render_inspection_json, render_inspection_markdown,
-        render_migration_dry_run_json, render_migration_dry_run_markdown,
-        render_registry_sync_json, render_registry_sync_markdown, render_validation_markdown, run,
-        scope_matches_task_files, search_fulltext_candidates, sync_registry, validate_repo,
-        ActivationStrategy, AgentAdapter, Cli, Commands, GlobalArgs, IndexManifest,
-        InspectionCandidate, InstructionDiscoveryMode, MigrationClass, OutputFormat,
-        RegistryCommands, RegistrySyncStatus, ValidationStatus,
+        migration_dry_run_report, render_activity_events_json, render_inspection_json,
+        render_inspection_markdown, render_migration_dry_run_json,
+        render_migration_dry_run_markdown, render_registry_sync_json,
+        render_registry_sync_markdown, render_validation_markdown, run, scope_matches_task_files,
+        search_fulltext_candidates, sync_registry, validate_repo, ActivationStrategy,
+        ActivityCommands, ActivityEvent, ActivityStatus, ActivityStore, AgentAdapter, Cli,
+        Commands, GlobalArgs, IndexManifest, InspectionCandidate, InstructionDiscoveryMode,
+        LocalActivityStore, MigrationClass, OutputFormat, RegistryCommands, RegistrySyncStatus,
+        ValidationStatus,
     };
     use agent_policy_config::{AgentPolicyConfig, RegistryConfig, RegistrySyncConfig, SyncMode};
     use agent_policy_core::{
@@ -737,6 +771,113 @@ instructions:
             }
             _ => panic!("expected registry command"),
         }
+    }
+
+    #[test]
+    fn parse_activity_commands() {
+        let list =
+            Cli::try_parse_from(["agent-policy", "activity", "list"]).expect("parse activity list");
+        assert!(matches!(
+            list.command,
+            Commands::Activity(super::ActivityArgs {
+                command: ActivityCommands::List
+            })
+        ));
+
+        let show = Cli::try_parse_from(["agent-policy", "activity", "show", "evt_123"])
+            .expect("parse activity show");
+        match show.command {
+            Commands::Activity(args) => match args.command {
+                ActivityCommands::Show(show) => assert_eq!(show.event_id, "evt_123"),
+                _ => panic!("expected activity show command"),
+            },
+            _ => panic!("expected activity command"),
+        }
+
+        let export =
+            Cli::try_parse_from(["agent-policy", "activity", "export", "--format", "json"])
+                .expect("parse activity export json");
+        assert!(matches!(export.global.format, Some(OutputFormat::Json)));
+        assert!(matches!(
+            export.command,
+            Commands::Activity(super::ActivityArgs {
+                command: ActivityCommands::Export
+            })
+        ));
+    }
+
+    #[test]
+    fn activity_help_includes_privacy_wording() {
+        let help = Cli::command().render_long_help().to_string();
+
+        assert!(help.contains("metadata"));
+        assert!(help.contains("payloads"));
+    }
+
+    #[test]
+    fn activity_list_with_no_store_is_empty() {
+        let temp = TempDir::new("activity-empty");
+        let store = LocalActivityStore::new(temp.path().join("activity"));
+
+        let events = store.list_events().expect("list activity events");
+
+        assert!(events.is_empty());
+        assert_eq!(render_activity_events_json(&events), "[]");
+    }
+
+    #[test]
+    fn activity_show_missing_id_returns_none() {
+        let temp = TempDir::new("activity-missing");
+        let store = LocalActivityStore::new(temp.path().join("activity"));
+
+        assert_eq!(
+            store.show_event("unknown").expect("show missing activity"),
+            None
+        );
+    }
+
+    #[test]
+    fn activity_export_json_with_no_events_is_empty_array() {
+        let events = Vec::<ActivityEvent>::new();
+
+        assert_eq!(render_activity_events_json(&events), "[]");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn activity_store_uses_private_unix_permissions() {
+        let temp = TempDir::new("activity-permissions");
+        let store = LocalActivityStore::new(temp.path().join("activity"));
+        let event = ActivityEvent {
+            event_id: "evt_permissions".to_string(),
+            timestamp_unix: 1,
+            command: "get".to_string(),
+            repo: ".".to_string(),
+            cwd: ".".to_string(),
+            agent_adapter: Some("codex".to_string()),
+            mode: Some("metadata-only".to_string()),
+            request_summary: "metadata-only request summary".to_string(),
+            response_summary: "metadata-only response summary".to_string(),
+            status: ActivityStatus::Ok,
+            warnings: 0,
+            redaction_status: "metadata-only".to_string(),
+            payload_ref: None,
+        };
+
+        store.append_event(&event).expect("append activity event");
+
+        let dir_mode = fs::metadata(store.root())
+            .expect("activity dir metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        let file_mode = fs::metadata(store.root().join("events.jsonl"))
+            .expect("activity file metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(dir_mode, 0o700);
+        assert_eq!(file_mode, 0o600);
     }
 
     #[test]

@@ -177,6 +177,49 @@ Migration must be conservative. It should not delete or rewrite existing instruc
 
 Generated policies should default to `status: draft`.
 
+## `agent-policy activity`
+
+Inspect local broker activity metadata. This command is an initial skeleton for future audit
+workflows and is intentionally privacy-conscious by default.
+
+```bash
+agent-policy activity list
+agent-policy activity show <event-id>
+agent-policy activity tail
+agent-policy activity export --format json
+```
+
+Implemented behavior:
+
+- reads a local private activity store outside the repository;
+- returns an empty JSON array when no activity store exists;
+- stores and exports metadata only;
+- does not capture full agent request or response payloads;
+- treats full payload capture as disabled and not implemented until a future explicit opt-in
+  config or flag exists.
+
+Activity event metadata shape:
+
+```text
+event_id
+timestamp_unix
+command
+repo
+cwd
+agent_adapter optional
+mode optional
+request_summary
+response_summary
+status ok/error
+warnings count
+redaction_status
+payload_ref optional
+```
+
+The local store is created under the user cache area when events are appended by future
+instrumentation. On Unix, the activity directory is set to `0700` and activity files are set to
+`0600`. Activity logs are not written inside the repository by default.
+
 ## `agent-policy activate`
 
 Activate broker-managed instruction delivery by archiving existing instruction files, importing or migrating useful guidance, and replacing, wrapping, or preserving active instruction files according to the selected activation strategy.

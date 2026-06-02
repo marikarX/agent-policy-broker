@@ -1,4 +1,5 @@
 pub(crate) mod activate;
+pub(crate) mod activity;
 pub(crate) mod deactivate;
 pub(crate) mod discover;
 pub(crate) mod get;
