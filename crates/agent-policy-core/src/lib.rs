@@ -234,6 +234,217 @@ pub struct BundleExplanation {
     pub reason: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentAdapter {
+    Codex,
+    Claude,
+    Copilot,
+    Cursor,
+    Gemini,
+    Generic,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivationStrategy {
+    Native,
+    SharedCanonical,
+    ImportBridge,
+    Wrapper,
+    Global,
+    LocalOnly,
+    Ci,
+    Comment,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstructionSourceGitState {
+    Tracked,
+    Untracked,
+    Ignored,
+    Missing,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstructionSourceType {
+    AgentsMd,
+    ClaudeMd,
+    GeminiMd,
+    CopilotInstructions,
+    CopilotPathInstruction,
+    CursorRule,
+    AgentPolicyConfig,
+    AgentPolicyPolicy,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstructionReferenceKind {
+    Import,
+    MarkdownLink,
+    PlainMention,
+    Symlink,
+    AdapterSpecific,
+    Unresolved,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivationRole {
+    NativeEntrypoint,
+    SharedCanonical,
+    Wrapper,
+    SupportingKnowledge,
+    ArchiveOnly,
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstructionReference {
+    pub target: String,
+    pub kind: InstructionReferenceKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub syntax: Option<String>,
+    pub resolved: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstructionGraphNode {
+    pub path: String,
+    #[serde(rename = "type")]
+    pub source_type: InstructionSourceType,
+    pub role: ActivationRole,
+    pub git_state: InstructionSourceGitState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adapter: Option<AgentAdapter>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trusted: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_only: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub symlink_target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub classification_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub references: Vec<InstructionReference>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub referenced_by: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<ActivationPlanWarning>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActivationPlan {
+    pub agent_adapter: AgentAdapter,
+    pub strategy: ActivationStrategy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub global: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_only: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_placement: Option<ActivationArchivePlacement>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub instruction_graph: Vec<InstructionGraphNode>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<ActivationPlanWarning>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<ManifestFileEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub created_files: Vec<CreatedFileEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActivationPlanWarning {
+    pub code: String,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub classification_status: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivationArchivePlacement {
+    RepoLocal,
+    UserLocal,
+    Global,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActivationManifest {
+    pub manifest_version: String,
+    pub agent_adapter: AgentAdapter,
+    pub strategy: ActivationStrategy,
+    pub archive_placement: ActivationArchivePlacement,
+    pub local_only: bool,
+    pub rollback_only: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub instruction_graph: Vec<InstructionGraphNode>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<ManifestFileEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub created_files: Vec<CreatedFileEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<ActivationPlanWarning>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManifestFileEntry {
+    pub path: String,
+    #[serde(rename = "type")]
+    pub source_type: InstructionSourceType,
+    pub role: ActivationRole,
+    pub git_state: InstructionSourceGitState,
+    pub archive_placement: ActivationArchivePlacement,
+    pub local_only: bool,
+    pub rollback_only: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256_before: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256_after: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub symlink_target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub classification_status: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreatedFileEntry {
+    pub path: String,
+    #[serde(rename = "type")]
+    pub source_type: InstructionSourceType,
+    pub role: ActivationRole,
+    pub archive_placement: ActivationArchivePlacement,
+    pub local_only: bool,
+    pub rollback_only: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256_after: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub symlink_target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub classification_status: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BundleBuildOptions {
     pub max_tokens: Option<u32>,
@@ -2223,6 +2434,120 @@ mod tests {
     "include_explanations": "compact"
   }
 }"#;
+
+    #[test]
+    fn agent_adapter_claude_serializes_as_claude() {
+        let serialized = serde_json::to_string(&AgentAdapter::Claude).unwrap();
+
+        assert_eq!(serialized, r#""claude""#);
+    }
+
+    #[test]
+    fn activation_strategy_import_bridge_serializes_as_import_bridge() {
+        let serialized = serde_json::to_string(&ActivationStrategy::ImportBridge).unwrap();
+
+        assert_eq!(serialized, r#""import_bridge""#);
+    }
+
+    #[test]
+    fn activation_archive_placement_serializes_with_stable_wire_values() {
+        assert_eq!(
+            serde_json::to_string(&ActivationArchivePlacement::RepoLocal).unwrap(),
+            r#""repo_local""#
+        );
+        assert_eq!(
+            serde_json::to_string(&ActivationArchivePlacement::UserLocal).unwrap(),
+            r#""user_local""#
+        );
+        assert_eq!(
+            serde_json::to_string(&ActivationArchivePlacement::Global).unwrap(),
+            r#""global""#
+        );
+    }
+
+    #[test]
+    fn activation_manifest_includes_instruction_graph() {
+        let manifest = ActivationManifest {
+            manifest_version: "1".to_string(),
+            agent_adapter: AgentAdapter::Claude,
+            strategy: ActivationStrategy::ImportBridge,
+            archive_placement: ActivationArchivePlacement::RepoLocal,
+            local_only: false,
+            rollback_only: true,
+            repo: Some(".".to_string()),
+            instruction_graph: vec![InstructionGraphNode {
+                path: "CLAUDE.md".to_string(),
+                source_type: InstructionSourceType::ClaudeMd,
+                role: ActivationRole::NativeEntrypoint,
+                git_state: InstructionSourceGitState::Tracked,
+                adapter: Some(AgentAdapter::Claude),
+                scope: Some(".".to_string()),
+                trusted: Some(true),
+                local_only: Some(false),
+                symlink_target: None,
+                classification_status: Some("trusted".to_string()),
+                references: vec![InstructionReference {
+                    target: "AGENTS.md".to_string(),
+                    kind: InstructionReferenceKind::Import,
+                    syntax: Some("@AGENTS.md".to_string()),
+                    resolved: true,
+                    resolved_path: Some("AGENTS.md".to_string()),
+                    warning: None,
+                }],
+                referenced_by: Vec::new(),
+                warnings: Vec::new(),
+            }],
+            files: vec![ManifestFileEntry {
+                path: "CLAUDE.md".to_string(),
+                source_type: InstructionSourceType::ClaudeMd,
+                role: ActivationRole::NativeEntrypoint,
+                git_state: InstructionSourceGitState::Tracked,
+                archive_placement: ActivationArchivePlacement::RepoLocal,
+                local_only: false,
+                rollback_only: true,
+                archive_path: Some(".agent-policy/archive/CLAUDE.md".to_string()),
+                sha256_before: Some("before".to_string()),
+                sha256_after: Some("after".to_string()),
+                symlink_target: None,
+                classification_status: Some("trusted".to_string()),
+            }],
+            created_files: vec![CreatedFileEntry {
+                path: "AGENTS.md".to_string(),
+                source_type: InstructionSourceType::AgentsMd,
+                role: ActivationRole::SharedCanonical,
+                archive_placement: ActivationArchivePlacement::RepoLocal,
+                local_only: false,
+                rollback_only: false,
+                sha256_after: Some("created".to_string()),
+                symlink_target: None,
+                classification_status: Some("generated_bootstrap".to_string()),
+            }],
+            warnings: vec![ActivationPlanWarning {
+                code: "untrusted_source".to_string(),
+                message: "source classification requires review".to_string(),
+                path: Some("AGENTS.md".to_string()),
+                classification_status: Some("untrusted".to_string()),
+            }],
+        };
+
+        let value = serde_json::to_value(&manifest).unwrap();
+
+        assert!(value.get("instruction_graph").is_some());
+        assert_eq!(value["instruction_graph"][0]["type"], "claude_md");
+        assert_eq!(
+            value["instruction_graph"][0]["references"][0]["kind"],
+            "import"
+        );
+        assert_eq!(value["files"][0]["sha256_before"], "before");
+        assert_eq!(value["created_files"][0]["sha256_after"], "created");
+    }
+
+    #[test]
+    fn unknown_git_state_serializes_as_unknown() {
+        let serialized = serde_json::to_string(&InstructionSourceGitState::Unknown).unwrap();
+
+        assert_eq!(serialized, r#""unknown""#);
+    }
 
     const SAMPLE_BUNDLE_JSON: &str = r#"{
   "status": "ok",
